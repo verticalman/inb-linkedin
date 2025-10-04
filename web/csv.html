@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CSV Connector - LinkedIn Automation</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: linear-gradient(135deg,#667eea 0%,#764ba2 100%); min-height:100vh; }
+    .glass { background: rgba(255,255,255,0.96); backdrop-filter: blur(10px); }
+    .codebox { background:#0f172a; color:#e2e8f0; font-family: ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    function App() {
+      const [status, setStatus] = useState(null);
+      const [csvFiles, setCsvFiles] = useState([]);
+      const [file, setFile] = useState('');
+      const [rows, setRows] = useState([]);
+      const [total, setTotal] = useState(0);
+      const [offset, setOffset] = useState(0);
+      const [pageSize, setPageSize] = useState(50);
+      const [selected, setSelected] = useState(new Set()); // of profile_url
+      const [loading, setLoading] = useState(false);
+      const [output, setOutput] = useState('');
+      const [filter, setFilter] = useState('');
+
+      useEffect(() => { loadStatus(); loadCsvFiles(); }, []);
+
+      useEffect(() => {
+        if (file) loadRows(0, pageSize);
+      }, [file, pageSize]);
+
+      const loadStatus = async () => {
+        try { const r = await fetch('/api/status'); setStatus(await r.json()); } catch {}
+      };
+
+      const loadCsvFiles = async () => {
+        const r = await fetch('/api/csv-files');
+        const data = await r.json();
+        setCsvFiles(data);
+        if (data.length && !file) setFile(data[0].name);
+      };
+
+      const loadRows = async (nextOffset, limit) => {
+        if (!file) return;
+        setLoading(true);
+        try {
+          const r = await fetch(`/api/csv-rows?file=${encodeURIComponent(file)}&offset=${nextOffset}&limit=${limit}`);
+          const data = await r.json();
+          if (data.error) throw new Error(data.error);
+          setRows(data.rows || []);
+          setTotal(data.total || 0);
+          setOffset(nextOffset);
+        } catch (e) {
+          alert(e.message || 'Failed to load rows');
+        } finally { setLoading(false); }
+      };
+
+      const toggleRow = (url) => {
+        const s = new Set(selected);
+        if (s.has(url)) s.delete(url); else s.add(url);
+        setSelected(s);
+      };
+
+      const toggleAllOnPage = (checked) => {
+        const s = new Set(selected);
+        rows.forEach(r => { if (r.profile_url) { if (checked) s.add(r.profile_url); else s.delete(r.profile_url); } });
+        setSelected(s);
+      };
+
+      const selectFirstN = (n) => {
+        if (!file || !total) return;
+        const s = new Set(selected);
+        const take = Math.min(n, total);
+        // ensure we fetch sequential pages until we collected N
+        const run = async () => {
+          let collected = 0;
+          let ofs = 0;
+          while (collected < take) {
+            const r = await fetch(`/api/csv-rows?file=${encodeURIComponent(file)}&offset=${ofs}&limit=${pageSize}`);
+            const data = await r.json();
+            (data.rows||[]).forEach(row => { if (row.profile_url && collected < take) { s.add(row.profile_url); collected++; } });
+            ofs += pageSize;
+            if (ofs >= data.total) break;
+          }
+          setSelected(s);
+        };
+        run();
+      };
+
+      const doConnect = async (dryRun) => {
+        if (selected.size === 0) { alert('Select at least one profile'); return; }
+        if (!dryRun && !confirm(`Send connection requests to ${selected.size} selected profiles?`)) return;
+        setLoading(true);
+        setOutput('Processing...');
+        try {
+          const r = await fetch('/api/connect-selected', {
+            method: 'POST', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ urls: Array.from(selected), dry_run: dryRun })
+          });
+          const data = await r.json();
+          if (data.error) throw new Error(data.error);
+          setOutput(data.output || (data.success ? 'Done' : 'Failed'));
+          loadStatus();
+        } catch (e) {
+          setOutput(`Error: ${e.message}`);
+        } finally { setLoading(false); }
+      };
+
+      const filteredRows = useMemo(() => {
+        if (!filter) return rows;
+        const f = filter.toLowerCase();
+        return rows.filter(r =>
+          (r.name||'').toLowerCase().includes(f) ||
+          (r.company||'').toLowerCase().includes(f) ||
+          (r.profile_url||'').toLowerCase().includes(f)
+        );
+      }, [rows, filter]);
+
+      const selectedOnPage = rows.filter(r => selected.has(r.profile_url)).length;
+
+      return (
+        <div className="min-h-screen p-6">
+          <div className="max-w-7xl mx-auto space-y-6">
+            {/* Header */}
+            <div className="glass rounded-2xl shadow-2xl p-6">
+              <h1 className="text-3xl font-bold text-gray-800">🔗 CSV Connector</h1>
+              <p className="text-gray-600">Select a CSV, pick exact profiles, and send connection requests.</p>
+              {status && (
+                <div className="grid grid-cols-4 gap-3 mt-4">
+                  <div className="bg-blue-100 p-3 rounded"><div className="text-xl font-bold text-blue-700">{status.csv_files}</div><div className="text-sm">CSV Files</div></div>
+                  <div className="bg-green-100 p-3 rounded"><div className="text-xl font-bold text-green-700">{status.actions_logged}</div><div className="text-sm">Actions</div></div>
+                  <div className="bg-red-100 p-3 rounded"><div className="text-xl font-bold text-red-700">{status.errors_logged}</div><div className="text-sm">Errors</div></div>
+                  <div className={`p-3 rounded ${status.credentials_set ? 'bg-green-100' : 'bg-yellow-100'}`}><div className="text-xl">{status.credentials_set ? '✅' : '⚠️'}</div><div className="text-sm">Credentials</div></div>
+                </div>
+              )}
+            </div>
+
+            {/* Controls */}
+            <div className="glass rounded-2xl shadow-2xl p-6 space-y-4">
+              <div className="grid md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">CSV File</label>
+                  <select className="w-full p-3 border rounded" value={file} onChange={e => setFile(e.target.value)}>
+                    {csvFiles.map(f => (
+                      <option key={f.name} value={f.name}>{f.name} ({f.lines} URLs)</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Search (name/company/url)</label>
+                  <input className="w-full p-3 border rounded" value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter current page" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Page Size</label>
+                  <select className="w-full p-3 border rounded" value={pageSize} onChange={e => setPageSize(parseInt(e.target.value)||50)}>
+                    {[25,50,100,200].map(n => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-3 items-center">
+                <button className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded" disabled={loading || offset===0} onClick={() => loadRows(Math.max(0, offset - pageSize), pageSize)}>◀ Prev</button>
+                <button className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded" disabled={loading || (offset + pageSize) >= total} onClick={() => loadRows(offset + pageSize, pageSize)}>Next ▶</button>
+                <span className="text-gray-600">Showing {offset+1}-{Math.min(offset+pageSize,total)} of {total}</span>
+                <span className="ml-auto text-gray-800 font-semibold">Selected: {selected.size} (on page: {selectedOnPage})</span>
+                <div className="flex items-center gap-2">
+                  <input id="selectAll" type="checkbox" checked={selectedOnPage===rows.length && rows.length>0} onChange={e => toggleAllOnPage(e.target.checked)} />
+                  <label htmlFor="selectAll" className="text-sm text-gray-700">Toggle all on page</label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input id="firstN" type="number" min="1" className="w-24 p-2 border rounded" placeholder="e.g. 20" />
+                  <button className="bg-indigo-500 hover:bg-indigo-600 text-white px-3 py-2 rounded" onClick={() => {
+                    const n = parseInt(document.getElementById('firstN').value||'0'); if (n>0) selectFirstN(n);
+                  }}>Select first N</button>
+                </div>
+              </div>
+
+              {/* Table */}
+              <div className="overflow-x-auto border rounded">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-100">
+                    <tr>
+                      <th className="p-2 text-left">Sel</th>
+                      <th className="p-2 text-left">#</th>
+                      <th className="p-2 text-left">Name</th>
+                      <th className="p-2 text-left">Company</th>
+                      <th className="p-2 text-left">Profile URL</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loading ? (
+                      <tr><td colSpan="5" className="p-6 text-center text-gray-500">Loading...</td></tr>
+                    ) : filteredRows.length === 0 ? (
+                      <tr><td colSpan="5" className="p-6 text-center text-gray-500">No rows</td></tr>
+                    ) : (
+                      filteredRows.map(r => (
+                        <tr key={r.index} className="border-b hover:bg-gray-50">
+                          <td className="p-2"><input type="checkbox" checked={selected.has(r.profile_url)} onChange={() => toggleRow(r.profile_url)} /></td>
+                          <td className="p-2">{r.index}</td>
+                          <td className="p-2">{r.name || '-'}</td>
+                          <td className="p-2">{r.company || '-'}</td>
+                          <td className="p-2"><a href={r.profile_url} target="_blank" className="text-indigo-600 hover:underline">{r.profile_url}</a></td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Actions */}
+              <div className="flex gap-3">
+                <button onClick={() => doConnect(true)} disabled={loading || selected.size===0} className="flex-1 bg-blue-500 hover:bg-blue-600 text-white font-semibold py-3 px-6 rounded disabled:opacity-50">👁️ Dry Run (Preview)</button>
+                <button onClick={() => doConnect(false)} disabled={loading || selected.size===0} className="flex-1 bg-green-500 hover:bg-green-600 text-white font-semibold py-3 px-6 rounded disabled:opacity-50">🚀 Send {selected.size > 0 ? `(${selected.size})` : ''}</button>
+              </div>
+
+              {/* Output */}
+              {output && (
+                <div className="mt-4">
+                  <div className="flex justify-between items-center mb-2">
+                    <h3 className="font-semibold text-gray-700">Output</h3>
+                    <button className="text-sm text-gray-500 hover:text-gray-700" onClick={() => setOutput('')}>Clear</button>
+                  </div>
+                  <pre className="codebox p-4 rounded max-h-96 overflow-auto text-xs whitespace-pre-wrap">{output}</pre>
+                </div>
+              )}
+            </div>
+
+            <div className="text-center text-white text-sm">Safe • Throttled • Logged</div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.render(<App />, document.getElementById('root'));
+  </script>
+</body>
+</html>

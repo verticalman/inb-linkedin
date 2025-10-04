@@ -1,0 +1,20 @@
+# LinkedIn Automation Defaults
+# CLI flags override these values
+
+# Search keyword for connection requests
+keyword: "CRE leasing director"
+
+# Daily limits (safety caps)
+daily_invites: 20
+daily_messages: 30
+
+# Hourly rate limit
+max_invites_per_hour: 5
+
+# Random delay between actions (seconds)
+min_delay: 25
+max_delay: 65
+
+# Message template for DMs
+# Available variables: {first_name}
+message_template: "Hi {first_name}, I noticed your experience in CRE and would love to connect. Looking forward to exchanging insights!"

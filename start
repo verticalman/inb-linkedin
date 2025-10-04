@@ -1,0 +1,7 @@
+#!/bin/bash
+# Quick launcher for LinkedIn Automation App
+
+clear
+echo "🚀 Launching LinkedIn Automation Controller..."
+echo ""
+python3 app.py

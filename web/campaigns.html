@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Campaign Manager - LinkedIn Automation</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; }
+        .glass { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); }
+        .table-row:hover { background: rgba(99, 102, 241, 0.05); }
+        .profile-img { object-fit: cover; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        function CampaignApp() {
+            const [view, setView] = useState('list'); // list, campaign, create
+            const [campaigns, setCampaigns] = useState([]);
+            const [currentCampaign, setCurrentCampaign] = useState(null);
+            const [contacts, setContacts] = useState([]);
+            const [stats, setStats] = useState({});
+            const [csvFiles, setCsvFiles] = useState([]);
+            const [selectedContacts, setSelectedContacts] = useState(new Set());
+            const [loading, setLoading] = useState(false);
+            const [scrapingStatus, setScrapingStatus] = useState({});
+
+            useEffect(() => {
+                loadCampaigns();
+                loadCsvFiles();
+            }, []);
+
+            const loadCampaigns = async () => {
+                const res = await fetch('/api/campaigns');
+                const data = await res.json();
+                setCampaigns(data);
+            };
+
+            const loadCsvFiles = async () => {
+                const res = await fetch('/api/csv-files');
+                const data = await res.json();
+                setCsvFiles(data);
+            };
+
+            const loadCampaign = async (id) => {
+                const res = await fetch(`/api/campaigns/${id}`);
+                const data = await res.json();
+                setCurrentCampaign(data.campaign);
+                setContacts(data.contacts);
+                setStats(data.stats);
+                
+                // Initialize selected contacts
+                const selected = new Set();
+                data.contacts.forEach(c => {
+                    if (c.selected) selected.add(c.id);
+                });
+                setSelectedContacts(selected);
+                
+                setView('campaign');
+            };
+
+            const createCampaign = async (name, description, csvFile) => {
+                // Create campaign
+                const res = await fetch('/api/campaigns', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, description })
+                });
+                const data = await res.json();
+                const campaignId = data.id;
+
+                // Import CSV
+                if (csvFile) {
+                    await fetch(`/api/campaigns/${campaignId}/contacts/import-csv`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ csv_file: csvFile })
+                    });
+                }
+
+                // Load the new campaign
+                await loadCampaigns();
+                await loadCampaign(campaignId);
+            };
+
+            const toggleContactSelection = async (contactId) => {
+                const newSelected = new Set(selectedContacts);
+                if (newSelected.has(contactId)) {
+                    newSelected.delete(contactId);
+                } else {
+                    newSelected.add(contactId);
+                }
+                setSelectedContacts(newSelected);
+
+                // Update backend
+                await fetch(`/api/campaigns/${currentCampaign.id}/contacts/selection`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contact_id: contactId, selected: newSelected.has(contactId) })
+                });
+            };
+
+            const selectAll = async () => {
+                const allIds = contacts.map(c => c.id);
+                setSelectedContacts(new Set(allIds));
+                
+                await fetch(`/api/campaigns/${currentCampaign.id}/contacts/selection`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contact_ids: allIds, selected: true })
+                });
+            };
+
+            const deselectAll = async () => {
+                const allIds = contacts.map(c => c.id);
+                setSelectedContacts(new Set());
+                
+                await fetch(`/api/campaigns/${currentCampaign.id}/contacts/selection`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contact_ids: allIds, selected: false })
+                });
+            };
+
+            const scrapeProfiles = async () => {
+                setLoading(true);
+                await fetch(`/api/campaigns/${currentCampaign.id}/scrape`, { method: 'POST' });
+                
+                // Poll for status
+                const interval = setInterval(async () => {
+                    const res = await fetch(`/api/campaigns/${currentCampaign.id}/scrape/status`);
+                    const status = await res.json();
+                    setScrapingStatus(status);
+                    
+                    if (!status.active) {
+                        clearInterval(interval);
+                        setLoading(false);
+                        loadCampaign(currentCampaign.id); // Reload to show scraped data
+                    }
+                }, 2000);
+            };
+
+            const runCampaignStep = async (step, dryRun = true) => {
+                if (selectedContacts.size === 0) {
+                    alert('Please select at least one contact');
+                    return;
+                }
+
+                if (!dryRun && !confirm(`Send ${step === 'connection_request' ? 'connection requests' : 'messages'} to ${selectedContacts.size} selected contacts?`)) {
+                    return;
+                }
+
+                setLoading(true);
+                const res = await fetch(`/api/campaigns/${currentCampaign.id}/run`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ step, dry_run: dryRun })
+                });
+                const result = await res.json();
+                setLoading(false);
+                
+                alert(result.output || result.error || 'Completed');
+                loadCampaign(currentCampaign.id); // Reload stats
+            };
+
+            // RENDER: Campaign List
+            if (view === 'list') {
+                return (
+                    <div className="min-h-screen p-6">
+                        <div className="max-w-7xl mx-auto">
+                            <div className="glass rounded-2xl shadow-2xl p-8">
+                                <div className="flex justify-between items-center mb-6">
+                                    <div>
+                                        <h1 className="text-4xl font-bold text-gray-800">📊 Campaign Manager</h1>
+                                        <p className="text-gray-600">Multi-step LinkedIn outreach campaigns</p>
+                                    </div>
+                                    <button 
+                                        onClick={() => setView('create')}
+                                        className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 px-6 rounded-lg"
+                                    >
+                                        ➕ New Campaign
+                                    </button>
+                                </div>
+
+                                <div className="grid gap-4">
+                                    {campaigns.length === 0 ? (
+                                        <div className="text-center py-12 text-gray-500">
+                                            <p className="text-lg">No campaigns yet. Create one to get started!</p>
+                                        </div>
+                                    ) : (
+                                        campaigns.map(campaign => (
+                                            <div 
+                                                key={campaign.id}
+                                                onClick={() => loadCampaign(campaign.id)}
+                                                className="bg-white border rounded-lg p-6 hover:shadow-lg transition cursor-pointer"
+                                            >
+                                                <div className="flex justify-between items-start">
+                                                    <div className="flex-1">
+                                                        <h3 className="text-xl font-bold text-gray-800">{campaign.name}</h3>
+                                                        <p className="text-gray-600 text-sm">{campaign.description || 'No description'}</p>
+                                                        <div className="mt-3 flex gap-4 text-sm">
+                                                            <span className="text-gray-600">
+                                                                <strong>{campaign.total_contacts || 0}</strong> contacts
+                                                            </span>
+                                                            <span className="text-blue-600">
+                                                                <strong>{campaign.selected_contacts || 0}</strong> selected
+                                                            </span>
+                                                            <span className="text-green-600">
+                                                                <strong>{campaign.connections_sent || 0}</strong> sent
+                                                            </span>
+                                                            <span className="text-purple-600">
+                                                                <strong>{campaign.connections_accepted || 0}</strong> accepted
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                    <span className={`px-3 py-1 rounded-full text-sm ${campaign.status === 'active' ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-800'}`}>
+                                                        {campaign.status}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            // RENDER: Create Campaign
+            if (view === 'create') {
+                const [name, setName] = useState('');
+                const [description, setDescription] = useState('');
+                const [selectedCsv, setSelectedCsv] = useState('');
+
+                return (
+                    <div className="min-h-screen p-6">
+                        <div className="max-w-3xl mx-auto">
+                            <div className="glass rounded-2xl shadow-2xl p-8">
+                                <button 
+                                    onClick={() => setView('list')}
+                                    className="text-indigo-600 hover:text-indigo-800 mb-4"
+                                >
+                                    ← Back to Campaigns
+                                </button>
+                                
+                                <h1 className="text-3xl font-bold text-gray-800 mb-6">Create New Campaign</h1>
+
+                                <div className="space-y-6">
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                                            Campaign Name *
+                                        </label>
+                                        <input 
+                                            type="text"
+                                            className="w-full p-3 border border-gray-300 rounded-lg"
+                                            value={name}
+                                            onChange={(e) => setName(e.target.value)}
+                                            placeholder="e.g., CRE Directors Q1 2025"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                                            Description
+                                        </label>
+                                        <textarea 
+                                            className="w-full p-3 border border-gray-300 rounded-lg"
+                                            rows="3"
+                                            value={description}
+                                            onChange={(e) => setDescription(e.target.value)}
+                                            placeholder="Campaign goals, target audience, etc."
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                                            Import Contacts from CSV
+                                        </label>
+                                        <select 
+                                            className="w-full p-3 border border-gray-300 rounded-lg"
+                                            value={selectedCsv}
+                                            onChange={(e) => setSelectedCsv(e.target.value)}
+                                        >
+                                            <option value="">-- Select CSV file --</option>
+                                            {csvFiles.map(file => (
+                                                <option key={file.name} value={file.name}>
+                                                    {file.name} ({file.lines} contacts)
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div className="flex gap-3">
+                                        <button 
+                                            onClick={() => {
+                                                if (name) {
+                                                    createCampaign(name, description, selectedCsv);
+                                                } else {
+                                                    alert('Campaign name is required');
+                                                }
+                                            }}
+                                            className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 px-6 rounded-lg"
+                                        >
+                                            Create Campaign
+                                        </button>
+                                        <button 
+                                            onClick={() => setView('list')}
+                                            className="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-3 px-6 rounded-lg"
+                                        >
+                                            Cancel
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            // RENDER: Campaign Detail
+            return (
+                <div className="min-h-screen p-6">
+                    <div className="max-w-7xl mx-auto space-y-6">
+                        {/* Header */}
+                        <div className="glass rounded-2xl shadow-2xl p-6">
+                            <button 
+                                onClick={() => setView('list')}
+                                className="text-indigo-600 hover:text-indigo-800 mb-2"
+                            >
+                                ← Back to Campaigns
+                            </button>
+                            
+                            <h1 className="text-3xl font-bold text-gray-800">{currentCampaign?.name}</h1>
+                            <p className="text-gray-600">{currentCampaign?.description}</p>
+
+                            {/* Stats */}
+                            <div className="grid grid-cols-5 gap-4 mt-6">
+                                <div className="bg-blue-100 p-4 rounded-lg">
+                                    <div className="text-2xl font-bold text-blue-600">{stats.total_contacts || 0}</div>
+                                    <div className="text-sm text-blue-800">Total</div>
+                                </div>
+                                <div className="bg-indigo-100 p-4 rounded-lg">
+                                    <div className="text-2xl font-bold text-indigo-600">{stats.selected || 0}</div>
+                                    <div className="text-sm text-indigo-800">Selected</div>
+                                </div>
+                                <div className="bg-yellow-100 p-4 rounded-lg">
+                                    <div className="text-2xl font-bold text-yellow-600">{stats.pending || 0}</div>
+                                    <div className="text-sm text-yellow-800">Pending</div>
+                                </div>
+                                <div className="bg-green-100 p-4 rounded-lg">
+                                    <div className="text-2xl font-bold text-green-600">{stats.awaiting_acceptance || 0}</div>
+                                    <div className="text-sm text-green-800">Sent</div>
+                                </div>
+                                <div className="bg-purple-100 p-4 rounded-lg">
+                                    <div className="text-2xl font-bold text-purple-600">{stats.ready_for_message || 0}</div>
+                                    <div className="text-sm text-purple-800">Accepted</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Actions */}
+                        <div className="glass rounded-2xl shadow-2xl p-6">
+                            <h2 className="text-xl font-bold text-gray-800 mb-4">Actions</h2>
+                            
+                            <div className="flex flex-wrap gap-3">
+                                <button 
+                                    onClick={scrapeProfiles}
+                                    disabled={loading}
+                                    className="bg-purple-500 hover:bg-purple-600 text-white font-semibold py-2 px-4 rounded-lg disabled:opacity-50"
+                                >
+                                    🔍 Scrape Profiles
+                                </button>
+                                <button 
+                                    onClick={selectAll}
+                                    className="bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg"
+                                >
+                                    ✅ Select All
+                                </button>
+                                <button 
+                                    onClick={deselectAll}
+                                    className="bg-gray-500 hover:bg-gray-600 text-white font-semibold py-2 px-4 rounded-lg"
+                                >
+                                    ❌ Deselect All
+                                </button>
+                                <button 
+                                    onClick={() => runCampaignStep('connection_request', true)}
+                                    disabled={loading || selectedContacts.size === 0}
+                                    className="bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg disabled:opacity-50"
+                                >
+                                    👁️ Dry Run ({selectedContacts.size})
+                                </button>
+                                <button 
+                                    onClick={() => runCampaignStep('connection_request', false)}
+                                    disabled={loading || selectedContacts.size === 0}
+                                    className="bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-lg disabled:opacity-50"
+                                >
+                                    🚀 Send Requests ({selectedContacts.size})
+                                </button>
+                            </div>
+
+                            {scrapingStatus.active && (
+                                <div className="mt-4 bg-purple-50 border border-purple-200 rounded-lg p-4">
+                                    <p className="text-purple-800">
+                                        Scraping profiles: {scrapingStatus.progress}/{scrapingStatus.total}
+                                        {scrapingStatus.current_profile && ` - ${scrapingStatus.current_profile}`}
+                                    </p>
+                                    <div className="mt-2 bg-purple-200 rounded-full h-2">
+                                        <div 
+                                            className="bg-purple-600 h-2 rounded-full transition-all"
+                                            style={{width: `${(scrapingStatus.progress / scrapingStatus.total) * 100}%`}}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Contact Table */}
+                        <div className="glass rounded-2xl shadow-2xl overflow-hidden">
+                            <div className="p-6 border-b">
+                                <h2 className="text-xl font-bold text-gray-800">Contacts ({contacts.length})</h2>
+                            </div>
+                            
+                            <div className="overflow-x-auto">
+                                <table className="w-full">
+                                    <thead className="bg-gray-100">
+                                        <tr>
+                                            <th className="p-3 text-left">
+                                                <input 
+                                                    type="checkbox"
+                                                    checked={selectedContacts.size === contacts.length && contacts.length > 0}
+                                                    onChange={(e) => e.target.checked ? selectAll() : deselectAll()}
+                                                    className="w-4 h-4"
+                                                />
+                                            </th>
+                                            <th className="p-3 text-left">Profile</th>
+                                            <th className="p-3 text-left">Name</th>
+                                            <th className="p-3 text-left">Position</th>
+                                            <th className="p-3 text-left">Company</th>
+                                            <th className="p-3 text-left">Location</th>
+                                            <th className="p-3 text-left">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {contacts.length === 0 ? (
+                                            <tr>
+                                                <td colSpan="7" className="p-8 text-center text-gray-500">
+                                                    No contacts in this campaign yet
+                                                </td>
+                                            </tr>
+                                        ) : (
+                                            contacts.map(contact => (
+                                                <tr key={contact.id} className="table-row border-b">
+                                                    <td className="p-3">
+                                                        <input 
+                                                            type="checkbox"
+                                                            checked={selectedContacts.has(contact.id)}
+                                                            onChange={() => toggleContactSelection(contact.id)}
+                                                            className="w-4 h-4"
+                                                        />
+                                                    </td>
+                                                    <td className="p-3">
+                                                        <img 
+                                                            src={contact.profile_pic_url || `https://ui-avatars.com/api/?name=${contact.full_name || contact.profile_id}&size=50&background=random`}
+                                                            alt={contact.full_name}
+                                                            className="w-12 h-12 rounded-full profile-img"
+                                                            onError={(e) => {
+                                                                e.target.src = `https://ui-avatars.com/api/?name=${contact.full_name || contact.profile_id}&size=50&background=random`;
+                                                            }}
+                                                        />
+                                                    </td>
+                                                    <td className="p-3">
+                                                        <div className="font-medium">{contact.full_name || contact.profile_id}</div>
+                                                        <div className="text-sm text-gray-500 truncate max-w-xs">{contact.headline || ''}</div>
+                                                    </td>
+                                                    <td className="p-3 text-sm">{contact.position || 'N/A'}</td>
+                                                    <td className="p-3 text-sm">{contact.company || 'N/A'}</td>
+                                                    <td className="p-3 text-sm">{contact.location || 'N/A'}</td>
+                                                    <td className="p-3">
+                                                        <span className={`px-2 py-1 rounded text-xs ${
+                                                            contact.step === 'pending' ? 'bg-gray-100 text-gray-800' :
+                                                            contact.step === 'awaiting_acceptance' ? 'bg-yellow-100 text-yellow-800' :
+                                                            contact.step === 'ready_for_message' ? 'bg-green-100 text-green-800' :
+                                                            'bg-purple-100 text-purple-800'
+                                                        }`}>
+                                                            {contact.step}
+                                                        </span>
+                                                    </td>
+                                                </tr>
+                                            ))
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<CampaignApp />, document.getElementById('root'));
+    </script>
+</body>
+</html>
